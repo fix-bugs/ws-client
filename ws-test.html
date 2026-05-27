@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>WebSocket 测试工具</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, monospace;
+  background: #1e1e1e;
+  color: #d4d4d4;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.toolbar {
+  padding: 12px 16px;
+  background: #252526;
+  border-bottom: 1px solid #3c3c3c;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.toolbar input[type="text"] {
+  flex: 1;
+  min-width: 200px;
+  padding: 8px 12px;
+  border: 1px solid #3c3c3c;
+  border-radius: 4px;
+  background: #3c3c3c;
+  color: #d4d4d4;
+  font-family: inherit;
+  font-size: 14px;
+  outline: none;
+}
+
+.toolbar input[type="text"]:focus {
+  border-color: #007acc;
+}
+
+.toolbar button {
+  padding: 8px 16px;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 500;
+  transition: opacity 0.2s;
+}
+
+.toolbar button:hover { opacity: 0.85; }
+
+.btn-connect { background: #0e639c; color: #fff; }
+.btn-connect.connected { background: #89312e; }
+.btn-send { background: #0e639c; color: #fff; }
+.btn-clear { background: #3c3c3c; color: #d4d4d4; }
+
+.status {
+  padding: 6px 16px;
+  background: #252526;
+  border-bottom: 1px solid #3c3c3c;
+  font-size: 12px;
+  color: #888;
+  display: flex;
+  gap: 16px;
+}
+
+.status-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #555;
+  margin-right: 4px;
+  vertical-align: middle;
+}
+
+.status-dot.open { background: #4ec9b0; }
+.status-dot.connecting { background: #dcdcaa; }
+.status-dot.closed { background: #89312e; }
+
+.log {
+  flex: 1;
+  overflow-y: auto;
+  padding: 8px 16px;
+  font-size: 13px;
+  line-height: 1.6;
+  font-family: "Cascadia Code", "Fira Code", Consolas, monospace;
+}
+
+.log-entry {
+  padding: 4px 0;
+  border-bottom: 1px solid #2d2d2d;
+  word-break: break-all;
+}
+
+.log-time { color: #6a9955; margin-right: 8px; }
+.log-sent { color: #569cd6; }
+.log-recv { color: #ce9178; }
+.log-info { color: #888; }
+.log-error { color: #f44747; }
+
+.log-label {
+  font-weight: 600;
+  margin-right: 4px;
+}
+
+.send-bar {
+  padding: 8px 16px;
+  background: #252526;
+  border-top: 1px solid #3c3c3c;
+  display: flex;
+  gap: 8px;
+}
+
+.send-bar input {
+  flex: 1;
+  padding: 8px 12px;
+  border: 1px solid #3c3c3c;
+  border-radius: 4px;
+  background: #3c3c3c;
+  color: #d4d4d4;
+  font-family: inherit;
+  font-size: 14px;
+  outline: none;
+}
+
+.send-bar input:focus { border-color: #007acc; }
+</style>
+</head>
+<body>
+
+<div class="toolbar">
+  <input type="text" id="wsUrl" placeholder="WebSocket 地址，如 ws://localhost:8080" value="">
+  <button class="btn-connect" id="btnConnect" onclick="toggleConnect()">连接</button>
+  <button class="btn-clear" onclick="clearLog()">清除</button>
+</div>
+
+<div class="status">
+  <span><span class="status-dot" id="statusDot"></span><span id="statusText">未连接</span></span>
+  <span id="msgCount">消息: 0</span>
+</div>
+
+<div class="log" id="log"></div>
+
+<div class="send-bar">
+  <input type="text" id="sendInput" placeholder="输入要发送的消息" onkeydown="if(event.key==='Enter')sendMsg()">
+  <button class="btn-send" onclick="sendMsg()">发送</button>
+</div>
+
+<script>
+let ws = null;
+let msgCount = 0;
+
+function timeStr() {
+  return new Date().toLocaleTimeString('zh-CN', { hour12: false });
+}
+
+function addLog(type, text) {
+  const log = document.getElementById('log');
+  const div = document.createElement('div');
+  div.className = 'log-entry';
+
+  const labelClass = type === 'sent' ? 'log-sent' : type === 'recv' ? 'log-recv' : type === 'error' ? 'log-error' : 'log-info';
+  const labelText = type === 'sent' ? '发送' : type === 'recv' ? '接收' : type === 'error' ? '错误' : '信息';
+
+  div.innerHTML = `<span class="log-time">${timeStr()}</span><span class="log-label ${labelClass}">[${labelText}]</span>${escHtml(text)}`;
+  log.appendChild(div);
+  log.scrollTop = log.scrollHeight;
+}
+
+function escHtml(s) {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function setStatus(state, text) {
+  const dot = document.getElementById('statusDot');
+  const st = document.getElementById('statusText');
+  dot.className = 'status-dot ' + state;
+  st.textContent = text;
+}
+
+function updateCount() {
+  document.getElementById('msgCount').textContent = `消息: ${msgCount}`;
+}
+
+function toggleConnect() {
+  if (ws && ws.readyState <= 1) {
+    ws.close();
+    return;
+  }
+
+  const url = document.getElementById('wsUrl').value.trim();
+  if (!url) { addLog('error', '请输入 WebSocket 地址'); return; }
+
+  const btn = document.getElementById('btnConnect');
+  btn.textContent = '断开';
+  btn.classList.add('connected');
+
+  setStatus('connecting', '连接中...');
+  addLog('info', `正在连接 ${url}`);
+
+  try {
+    ws = new WebSocket(url);
+  } catch (e) {
+    addLog('error', '创建连接失败: ' + e.message);
+    resetBtn();
+    return;
+  }
+
+  ws.onopen = () => {
+    setStatus('open', '已连接');
+    addLog('info', `已连接到 ${url}`);
+  };
+
+  ws.onmessage = (e) => {
+    msgCount++;
+    updateCount();
+    const data = typeof e.data === 'string' ? e.data : '[Binary]';
+    addLog('recv', data);
+  };
+
+  ws.onerror = (e) => {
+    addLog('error', '连接错误');
+  };
+
+  ws.onclose = (e) => {
+    setStatus('closed', `已关闭 (code: ${e.code})`);
+    addLog('info', `连接已关闭 code=${e.code} reason=${e.reason || '-'}`);
+    resetBtn();
+  };
+}
+
+function resetBtn() {
+  const btn = document.getElementById('btnConnect');
+  btn.textContent = '连接';
+  btn.classList.remove('connected');
+  ws = null;
+}
+
+function sendMsg() {
+  const input = document.getElementById('sendInput');
+  const text = input.value;
+  if (!text) return;
+
+  if (!ws || ws.readyState !== 1) {
+    addLog('error', '未连接，无法发送');
+    return;
+  }
+
+  ws.send(text);
+  addLog('sent', text);
+  input.value = '';
+}
+
+function clearLog() {
+  document.getElementById('log').innerHTML = '';
+  msgCount = 0;
+  updateCount();
+}
+</script>
+</body>
+</html>
